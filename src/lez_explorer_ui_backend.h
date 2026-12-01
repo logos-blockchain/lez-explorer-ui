@@ -72,8 +72,10 @@ private:
     QString configFilePath();
     bool writeConfigFile(const QString& json);
     QString readConfigFile() const;
-    // start_sequencer from configFilePath(); returns true on success.
+    // start_sequencer from configFilePath(); returns false on failure, with the reason in m_lastStartError.
     bool startSequencerFromFile();
+    // Whether lez_core accepts the saved config, and true when that can't be checked.
+    bool savedConfigAccepted();
 
     QString m_configFilePath;
     // Human message of the most recent failed start, cleared on a successful
@@ -84,6 +86,8 @@ private:
     // module process can come up long after onContextReady, and a typed call
     // made before it listens silently returns success without doing anything.
     int m_autoStartRetriesLeft = 0;
+    // Polls since the last attempt to recover from a failed start.
+    int m_pollsSinceFailedStart = 0;
     QVariantList m_recentBlocks;
     quint64 m_newestLoadedId = 0; // highest block id currently in m_recentBlocks
     quint64 m_oldestLoadedId = 0; // lowest block id currently in m_recentBlocks
