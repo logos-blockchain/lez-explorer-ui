@@ -27,7 +27,7 @@ test("lez_explorer_ui: renders the home page", async (app) => {
 test("lez_explorer_ui: settings shows the config form", async (app) => {
   await app.click("Settings");
   await app.waitFor(
-    async () => { await app.expectTexts(["Bedrock Address", "Channel ID", "Save & Start"]); },
+    async () => { await app.expectTexts(["Bedrock Node URL", "Channel ID", "Save & Start"]); },
     { timeout: 15000, interval: 500, description: "the settings form to render" }
   );
 });

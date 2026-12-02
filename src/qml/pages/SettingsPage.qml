@@ -13,8 +13,7 @@ Item {
     property bool statusIsError: false
     // Armed by the first "Delete Cache" tap; a second tap actually wipes.
     property bool confirmingReset: false
-    // True once the user edits the raw JSON; their text then becomes the base
-    // document that Save merges the form fields into.
+    // True once the raw JSON was edited or reset to the default, making it the base that Save merges the form fields into.
     property bool jsonDirty: false
     property bool advancedOpen: false
     property bool seedingEditor: false
@@ -53,9 +52,9 @@ Item {
         }
 
         FormField {
-            id: addrField
+            id: nodeUrlField
             Layout.fillWidth: true
-            label: "Bedrock Address"
+            label: "Bedrock Node URL"
             placeholder: "http://localhost:8080"
             errorText: text.trim() === "" || /^https?:\/\/.+/.test(text.trim())
                        ? "" : "Must start with http:// or https://"
@@ -71,34 +70,7 @@ Item {
                        ? "" : "Must be exactly 64 hex characters"
         }
 
-        FormField {
-            id: intervalField
-            Layout.fillWidth: true
-            label: "Polling Interval"
-            placeholder: "1s"
-            errorText: text.trim() === "" || /^\d+(ms|s|m|h)$/.test(text.trim())
-                       ? "" : "Must look like 500ms, 1s, 2m or 1h"
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 0
-
-            LogosCheckbox {
-                id: chainResetToggle
-                text: "Allow chain reset"
-            }
-            LogosText {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: "Wipe the local index and re-sync when the channel serves a different chain."
-                color: Theme.palette.textMuted
-                font.pixelSize: Theme.typography.secondaryText
-            }
-        }
-
-        // Advanced ▸ raw JSON — escape hatch for auth / cross_zone /
-        // bridge_lock_holdings. Collapsed by default.
+        // Advanced ▸ raw JSON, collapsed by default, for config keys the form doesn't edit, such as `bedrock_config.auth`.
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spacing.small
@@ -230,20 +202,17 @@ Item {
     function populateFrom(json) {
         var obj = {};
         try { obj = JSON.parse(json); } catch (e) { obj = {}; }
-        addrField.text = (obj.bedrock_config && obj.bedrock_config.addr) ? obj.bedrock_config.addr : "";
-        channelField.text = obj.channel_id || "";
-        intervalField.text = obj.consensus_info_polling_interval || "1s";
-        chainResetToggle.checked = obj.allow_chain_reset === true;
+        var bedrock = obj.bedrock_config || {};
+        nodeUrlField.text = bedrock.node_url || "";
+        channelField.text = bedrock.channel_id || "";
     }
 
     // "" when all form fields are valid, else the first problem.
     function validateFields() {
-        if (!/^https?:\/\/.+/.test(addrField.text.trim()))
-            return "Bedrock address must start with http:// or https://.";
+        if (!/^https?:\/\/.+/.test(nodeUrlField.text.trim()))
+            return "Bedrock node URL must start with http:// or https://.";
         if (!/^[0-9a-fA-F]{64}$/.test(channelField.text.trim()))
             return "Channel ID must be exactly 64 hex characters.";
-        if (!/^\d+(ms|s|m|h)$/.test(intervalField.text.trim()))
-            return "Polling interval must look like 500ms, 1s, 2m or 1h.";
         return "";
     }
 
@@ -253,6 +222,8 @@ Item {
         page.confirmingReset = false;
         page.populateFrom(page.backend.defaultConfig);
         page.seedEditor(page.backend.defaultConfig);
+        // Save then builds on the default rather than on the saved config.
+        page.jsonDirty = true;
         page.setStatus("", false);
     }
 
@@ -288,9 +259,7 @@ Item {
             });
     }
 
-    // Merge the form-managed keys into the base JSON (the user-edited raw
-    // JSON if dirty, else the saved config) and save+restart. Unknown keys
-    // (auth, cross_zone, bridge_lock_holdings, ...) are preserved.
+    // Merges the form's fields into the base JSON (the edited raw JSON if dirty, else the saved config), keeping its other keys, and saves and starts it.
     function save() {
         if (!page.backend)
             return;
@@ -320,18 +289,16 @@ Item {
 
         if (typeof obj.bedrock_config !== "object" || obj.bedrock_config === null || Array.isArray(obj.bedrock_config))
             obj.bedrock_config = {};
-        obj.bedrock_config.addr = addrField.text.trim();
-        obj.channel_id = channelField.text.trim().toLowerCase();
-        obj.allow_chain_reset = chainResetToggle.checked;
-        obj.consensus_info_polling_interval = intervalField.text.trim();
+        obj.bedrock_config.node_url = nodeUrlField.text.trim();
+        obj.bedrock_config.channel_id = channelField.text.trim().toLowerCase();
 
         var out = JSON.stringify(obj, null, 4);
 
-        // Edits that cancel out (or a Save with nothing touched) shouldn't
-        // bounce the sequencer — compare semantically so formatting differences
-        // with the stored JSON don't force a restart.
+        // An unchanged config, compared as JSON rather than as text, doesn't restart a sequencer that is starting or running.
+        var sync = page.backend.syncStatus;
+        var running = !!sync && ["Starting", "Syncing", "CaughtUp"].indexOf(sync.state) >= 0;
         var current = page.backend.configText;
-        if (current && current.length > 0) {
+        if (running && current && current.length > 0) {
             try {
                 if (JSON.stringify(JSON.parse(current)) === JSON.stringify(obj)) {
                     page.seedEditor(out);

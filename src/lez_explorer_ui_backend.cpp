@@ -3,6 +3,7 @@
 #include "sync_status.h"
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 #include <QCoreApplication>
@@ -17,6 +18,7 @@
 #include <QJsonValue>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTimeZone>
 #include <QTimer>
 
@@ -31,6 +33,8 @@ namespace {
     // (tens of seconds), and a typed call made before it listens silently
     // returns 0 — so the launch auto-start re-attempts on this many polls.
     constexpr int kAutoStartRetries = 45;
+    // Polls between attempts to start again after a failed start, such as one made before the node was up.
+    constexpr int kFailedStartRetryPolls = 5;
     // Above this gap we rebuild the feed from the backend rather than fetch every
     // missing block one by one.
     constexpr quint64 kGapRebuildThreshold = 8;
@@ -48,7 +52,7 @@ namespace {
         case 14: // FfiOperationError::RuntimeError
             return QStringLiteral(
                 "The previous sequencer start is still waiting on its node and holds the "
-                "data directory. Try again once it gives up, or restart the app."
+                "data directory. The explorer starts it again once that start gives up."
             );
         case 1: // FfiOperationError::NullPointer
             return QStringLiteral("Sequencer failed to start (NullPointer).");
@@ -71,8 +75,7 @@ namespace {
     }
 
     // Starter config shown in the Settings editor (and its "Reset to default").
-    // A working local-dev sequencer config; the user edits the fields (bedrock addr,
-    // channel id, initial accounts/commitments, signing key, ...) and saves.
+    // A working local-dev sequencer config whose node URL and channel id the Settings form edits.
     // MUST tell user to add peers, or define them on release ourselves.
     const char* const kDefaultConfig = R"JSON({
     "max_num_tx_in_block": 100,
@@ -160,6 +163,43 @@ namespace {
         for (int i = digits.size(); i-- > 0;) {
             out.append(digits[i]);
         }
+        return true;
+    }
+
+    // The native token program's address; an account's native balance is its actor state there.
+    const char* const kNativeTokenProgramHex = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    // Decodes a native balance actor state like LEZ's `native_token::decode_balance`: empty is 0,
+    // otherwise 16 little-endian bytes of a non-zero u128, and false for anything else.
+    bool decodeNativeBalance(const QByteArray& data, QString& out) {
+        if (data.isEmpty()) {
+            out = QStringLiteral("0");
+            return true;
+        }
+        if (data.size() != 16) {
+            return false;
+        }
+        QByteArray value(16, '\0'); // big-endian, for long division by 10
+        for (int i = 0; i < 16; ++i) {
+            value[i] = data.at(15 - i);
+        }
+        const auto isZero = [&value]() {
+            return std::all_of(value.cbegin(), value.cend(), [](char byte) { return byte == '\0'; });
+        };
+        if (isZero()) {
+            return false;
+        }
+        QString digits;
+        while (!isZero()) {
+            int remainder = 0;
+            for (int i = 0; i < value.size(); ++i) {
+                const int current = (remainder << 8) | static_cast<unsigned char>(value.at(i));
+                value[i] = static_cast<char>(current / 10);
+                remainder = current % 10;
+            }
+            digits.prepend(QLatin1Char(static_cast<char>('0' + remainder)));
+        }
+        out = digits;
         return true;
     }
 
@@ -327,7 +367,9 @@ namespace {
         return doc.isObject() ? blockObjectToMap(doc.object()) : QVariantMap();
     }
 
-    QVariantMap accountJsonToMap(const QString& accountId, const QString& json) {
+    QVariantMap accountJsonToMap(
+        const QString& accountId, const QString& json, const std::function<QString(const QString&)>& idHexToBase58
+    ) {
         if (json.isEmpty()) {
             return {};
         }
@@ -340,27 +382,29 @@ namespace {
         QVariantMap account;
         account.insert(QStringLiteral("accountId"),
                        accountId); // payload omits it; inject the queried id
-        // Native balance; null means the native actor state holds an invalid encoding.
-        const QJsonValue balanceValue = obj.value(QStringLiteral("balance"));
-        const bool balanceValid = !balanceValue.isNull();
-        account.insert(QStringLiteral("balanceValid"), balanceValid);
-        if (balanceValid) {
-            QString balance = jsonStr(balanceValue);
-            account.insert(QStringLiteral("balance"), balance.isEmpty() ? QStringLiteral("0") : balance);
-        }
         QString nonce = jsonStr(obj.value(QStringLiteral("nonce")));
         account.insert(QStringLiteral("nonce"), nonce.isEmpty() ? QStringLiteral("0") : nonce);
 
-        // Per-program actor states, keyed by the owning program's account id.
+        // Per-program actor states, each `{ program, data }` in hex; the native token program's holds the balance.
+        QString balance = QStringLiteral("0");
+        bool balanceValid = true;
         QVariantList actorStates;
         for (const auto& entry : obj.value(QStringLiteral("actor_states")).toArray()) {
             const QJsonObject stateObj = entry.toObject();
+            const QString programHex = stateObj.value(QStringLiteral("program")).toString();
+            const QByteArray data = QByteArray::fromHex(stateObj.value(QStringLiteral("data")).toString().toLatin1());
+            if (programHex.compare(QLatin1String(kNativeTokenProgramHex), Qt::CaseInsensitive) == 0) {
+                balanceValid = decodeNativeBalance(data, balance);
+            }
             QVariantMap state;
-            state.insert(
-                QStringLiteral("programAccountId"), jsonStr(stateObj.value(QStringLiteral("program_account_id")))
-            );
-            state.insert(QStringLiteral("dataSizeBytes"), stateObj.value(QStringLiteral("data_size")).toInt());
+            state.insert(QStringLiteral("programAccountId"), idHexToBase58(programHex));
+            state.insert(QStringLiteral("dataSizeBytes"), data.size());
             actorStates.append(state);
+        }
+        // The view shows "Invalid encoding" when balanceValid is false.
+        account.insert(QStringLiteral("balanceValid"), balanceValid);
+        if (balanceValid) {
+            account.insert(QStringLiteral("balance"), balance);
         }
         account.insert(QStringLiteral("actorStates"), actorStates);
         return account;
@@ -448,6 +492,9 @@ bool LezExplorerUiBackend::applyConfigJson(QString json) {
     setConfigText(json);
 
     const bool ok = startSequencerFromFile();
+    if (!ok) {
+        emit error(m_lastStartError);
+    }
 
     // Re-baseline the poller; a (re)started sequencer may ingest afresh — and the
     // edit may have pointed it at a different channel, whose store is separate
@@ -478,6 +525,9 @@ bool LezExplorerUiBackend::resetSequencerCache() {
     // Store is empty now; re-baseline the poller and restart ingestion.
     resetPollBaseline();
     const bool ok = startSequencerFromFile();
+    if (!ok) {
+        emit error(m_lastStartError);
+    }
     refreshBlocks();
     return ok;
 }
@@ -534,7 +584,9 @@ QVariantMap LezExplorerUiBackend::getTransaction(QString hash) {
 }
 
 QVariantMap LezExplorerUiBackend::getAccount(QString accountId) {
-    return accountJsonToMap(accountId, modules().lez_core.getAccount(accountId));
+    return accountJsonToMap(accountId, modules().lez_core.getAccount(accountId), [this](const QString& hex) {
+        return modules().lez_core.account_id_to_base58(hex);
+    });
 }
 
 QVariantList LezExplorerUiBackend::getTransactionsByAccount(QString accountId, int offset, int limit) {
@@ -616,8 +668,8 @@ QVariantMap LezExplorerUiBackend::search(QString query) {
 bool LezExplorerUiBackend::applySyncStatus(const QString& json) {
     const SyncStatus parsed = parseSyncStatus(json);
 
-    // A start can fail after start_sequencer has returned; the status then says so.
-    if (parsed.startErrorCode != 0) {
+    // A start that fails after start_sequencer returned success is reported only here, so the reason a failed call recorded is kept.
+    if (parsed.startErrorCode != 0 && m_lastStartError.isEmpty()) {
         m_lastStartError = startErrorMessage(parsed.startErrorCode);
     }
 
@@ -664,17 +716,21 @@ void LezExplorerUiBackend::pollTip() {
     const bool online = applySyncStatus(statusJson);
     const quint64 tip = online ? modules().lez_core.getLastFinalizedBlockId().trimmed().toULongLong() : 0;
 
-    // Launch auto-start retry: an empty status means no sequencer is running —
-    // either the module was still booting when onContextReady's start call
-    // fired (the typed call silently no-ops then) or the start failed. Retry
-    // until the module answers; a real module-side failure (non-zero start
-    // code) already put its reason on the banner, so stop retrying then.
+    // The launch auto-start retries on every poll while the module gives no status, and a failed start hands over to the slower retry below.
     if (m_autoStartRetriesLeft > 0) {
         if (!statusJson.isEmpty()) {
             m_autoStartRetriesLeft = 0;
         } else if (--m_autoStartRetriesLeft > 0 && !startSequencerFromFile()) {
             m_autoStartRetriesLeft = 0;
         }
+    } else if (parseSyncStatus(statusJson).state == QLatin1String("Stopped") && !m_lastStartError.isEmpty()) {
+        // No sequencer runs and the last start failed, so start again until one succeeds.
+        if (++m_pollsSinceFailedStart >= kFailedStartRetryPolls) {
+            m_pollsSinceFailedStart = 0;
+            startSequencerFromFile();
+        }
+    } else {
+        m_pollsSinceFailedStart = 0;
     }
     // Publish the tip on every poll, including 0. The sequencer namespaces its
     // store per channel, so pointing it at a different channel reports "nothing
@@ -838,9 +894,9 @@ bool LezExplorerUiBackend::startSequencerFromFile() {
         };
         if (modules().lez_core.setup_sequencer(QString(), compactJson(setupArgs)).isEmpty()) {
             m_lastStartError = QStringLiteral(
-                "Could not set up the sequencer's home: check the config and the module's logs."
+                "Could not set up the sequencer's home. If the config is invalid, open Settings, press Reset to "
+                "default, then Save & Start."
             );
-            emit error(m_lastStartError);
             return false;
         }
     }
@@ -849,15 +905,30 @@ bool LezExplorerUiBackend::startSequencerFromFile() {
     // has the effect of "restarting" it with the new config. The config is passed every time, so
     // Settings edits apply; any genesis in it is dropped, as a follower doesn't create the channel.
     // No wait_for_channel: the call is synchronous over IPC, so a missing channel should fail fast
-    // (the auto-start retries cover a channel that isn't there yet).
+    // (pollTip starts again after a failed start, so a channel that isn't there yet is picked up later).
     modules().lez_core.stop_sequencer();
     const QJsonObject overrides{{QStringLiteral("config"), configFilePath()}};
     const qlonglong code = modules().lez_core.start_sequencer(QString(), compactJson(overrides));
     if (code != 0) {
-        m_lastStartError = startErrorMessage(code);
-        emit error(m_lastStartError);
+        // Code 4 covers a bad config and an unreachable node alike, so only a refused config gets its own message.
+        m_lastStartError = code == 4 && !savedConfigAccepted()
+                         ? QStringLiteral("The saved config is invalid. Open Settings, press Reset to default, then Save & Start.")
+                         : startErrorMessage(code);
         return false;
     }
     m_lastStartError.clear();
     return true;
+}
+
+bool LezExplorerUiBackend::savedConfigAccepted() {
+    // lez_core has no config check, so set up a throwaway home from the config, which parses it and starts nothing.
+    QTemporaryDir scratch;
+    if (!scratch.isValid()) {
+        return true;
+    }
+    const QJsonObject setupArgs{
+        {QStringLiteral("config"), configFilePath()},
+        {QStringLiteral("funding_public_key"), QString::fromLatin1(kUnusedFundingPublicKey)},
+    };
+    return !modules().lez_core.setup_sequencer(scratch.filePath(QStringLiteral("home")), compactJson(setupArgs)).isEmpty();
 }
