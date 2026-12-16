@@ -112,17 +112,29 @@ Rectangle {
         && root.syncState !== "Syncing"
         && root.syncState !== "CaughtUp"
 
-    // Raise whoever can manage the node.
-    function openBlockchainApp() {
+    // Raise another app: the Blockchain app manages the node, the LEZ App replaces this one.
+    function openApp(name) {
         if (typeof logos === "undefined" || typeof logos.request !== "function")
             return;
-        logos.request("basecamp.apps.launch", { app: "blockchain_ui" },
-                      function (res) {});
+        logos.request("basecamp.apps.launch", { app: name }, function (res) {});
+    }
+
+    ArchivedNotice {
+        id: archivedNotice
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: Theme.spacing.large
+        onOpenLezAppRequested: root.openApp("lez_wallet_ui")
     }
 
     ColumnLayout {
-        anchors.fill: parent
+        anchors.top: archivedNotice.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         anchors.margins: Theme.spacing.large
+        anchors.topMargin: Theme.spacing.medium
         spacing: Theme.spacing.medium
 
         NavigationBar {
@@ -141,7 +153,7 @@ Rectangle {
             replayedSlot: root.syncStatus && root.syncStatus.replayedSlot ? root.syncStatus.replayedSlot : 0
             targetSlot: root.syncStatus && root.syncStatus.targetSlot ? root.syncStatus.targetSlot : 0
             nodeUnreachable: root.nodeUnreachable
-            onOpenBlockchainAppRequested: root.openBlockchainApp()
+            onOpenBlockchainAppRequested: root.openApp("blockchain_ui")
         }
 
         SearchBar {
@@ -179,9 +191,12 @@ Rectangle {
         }
     }
 
-    // Readiness overlay — covers the view until the backend connects.
+    // Readiness overlay — covers the view below the archived notice until the backend connects.
     Rectangle {
-        anchors.fill: parent
+        anchors.top: archivedNotice.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         visible: !root.ready
         color: Theme.palette.background
 

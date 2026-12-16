@@ -17,6 +17,13 @@ test("lez_explorer_ui: loads the view", async (app) => {
   );
 });
 
+test("lez_explorer_ui: says it is archived", async (app) => {
+  await app.waitFor(
+    async () => { await app.expectTexts(["LEZ Explorer is archived", "Open LEZ App"]); },
+    { timeout: 15000, interval: 500, description: "the archived notice to show" }
+  );
+});
+
 test("lez_explorer_ui: renders the home page", async (app) => {
   await app.waitFor(
     async () => { await app.expectTexts(["Recent Blocks", "Settings"]); },
