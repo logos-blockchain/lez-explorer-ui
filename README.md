@@ -1,5 +1,7 @@
 # LEZ Explorer UI
 
+> **Archived.** The explorer is now part of the [LEZ App](https://github.com/logos-blockchain/logos-execution-zone-wallet-ui). 1.4.3 is the last release; it says so in the app.
+
 A QML block explorer for the **Logos Execution Zone** (LEZ), packaged as a `logos-module-builder` **`ui_qml`** module (universal authoring model). The QML view runs process-isolated in a `ui-host`, backed by a small C++ backend that reads from the [`lez_core`](https://github.com/logos-blockchain/logos-execution-zone-module) **in-process over the Logos protocol** (Qt Remote Objects) — no WebSocket, no external RPC socket.
 
 ## Features
