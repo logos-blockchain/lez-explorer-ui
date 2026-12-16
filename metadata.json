@@ -1,7 +1,7 @@
 {
   "name": "lez_explorer_ui",
   "display_name": "LEZ Explorer (archived)",
-  "version": "1.4.3",
+  "version": "1.4.3-rc.1",
   "type": "ui_qml",
   "interface": "universal",
   "category": "explorer",
